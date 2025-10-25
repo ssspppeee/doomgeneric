@@ -21,6 +21,11 @@
 #ifndef __DOOMTYPE__
 #define __DOOMTYPE__
 
+// DYSKOLOS PORT
+// Include stddef.h to resolve size_t errors.
+#include <stddef.h>
+// DYSKOLOS PORT
+
 // #define macros to provide functions missing in Windows.
 // Outside Windows, we use strings.h for str[n]casecmp.
 

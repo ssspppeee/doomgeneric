@@ -16,6 +16,11 @@
 #ifndef MEMIO_H
 #define MEMIO_H
 
+// DYSKOLOS PORT
+// Include stddef.h to resolve size_t errors.
+#include <stddef.h>
+// DYSKOLOS PORT
+
 typedef struct _MEMFILE MEMFILE;
 
 typedef enum 
