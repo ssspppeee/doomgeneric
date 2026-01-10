@@ -3,9 +3,12 @@
 #include "doomgeneric.h"
 
 #include <ctype.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/time.h>
 
 #include <libc.h>
@@ -38,35 +41,58 @@ static void addKeyToQueue(int pressed, unsigned int keyCode)
 
 }
 
-uint32_t* buffers[2];
-uint8_t current_buffer_index = 0;
+int interface_socket = -1;
+uint32_t* buffer = NULL;
+uint64_t buffer_size = DOOMGENERIC_RESX * DOOMGENERIC_RESY * 4;
+
 uint64_t ms_at_init;
-FILE* keyboard_file;
+
+typedef struct {
+  uint64_t type;
+  uint64_t size_bytes;
+} message_t;
 
 void DG_Init()
 {
-  gui_window_create(DOOMGENERIC_RESX, DOOMGENERIC_RESY);
-  buffers[0] = malloc(DOOMGENERIC_RESX * DOOMGENERIC_RESY * 4);
-  buffers[1] = malloc(DOOMGENERIC_RESX * DOOMGENERIC_RESY * 4);
+  interface_socket = socket();
+  connect(interface_socket, "/interface/listener");
   ms_at_init = get_nanos_since_boot() / 1000000;
-  keyboard_file = fopen("/dev/keyboard", "r");
 }
 
+void enqueue_scancode(uint8_t scancode) {
+  s_KeyQueue[s_KeyQueueWriteIndex] = scancode;
+  s_KeyQueueWriteIndex++;
+  s_KeyQueueWriteIndex %= KEYQUEUE_SIZE;
+}
+
+void handle_events() {
+  message_t message;
+  int bytes_read;
+  while (bytes_read = read(interface_socket, &message, sizeof(message_t)) > 0) {
+    if (message.type == 1919) {
+      uint8_t key_buffer[32];
+      read(interface_socket, key_buffer, message.size_bytes);
+      for (int i = 0; i < message.size_bytes; i++) {
+	enqueue_scancode(key_buffer[i]);
+      }
+    } else if (message.type == 2929) {
+      char buffer_path[64];
+      uint64_t bytes_read = read(interface_socket, buffer_path, message.size_bytes);
+      int buffer_fd = open(buffer_path, "r");
+      buffer = (uint32_t*)mmap(buffer_size, buffer_fd);
+    }
+  }
+}
 
 void DG_DrawFrame()
 {
-  uint32_t* current_buffer = buffers[1 - current_buffer_index];
-  memcpy(current_buffer, DG_ScreenBuffer, DOOMGENERIC_RESX * DOOMGENERIC_RESY * 4);
-  gui_surface_commit(current_buffer);
-
-  unsigned char scancode;
-  while (fread(&scancode, 1, 1, keyboard_file)) {
-    if (scancode != 224) {
-      s_KeyQueue[s_KeyQueueWriteIndex] = scancode;
-      s_KeyQueueWriteIndex++;
-      s_KeyQueueWriteIndex %= KEYQUEUE_SIZE;
-    }
+  if (buffer) {
+    memcpy(buffer, DG_ScreenBuffer, buffer_size);
+    uint64_t message = 100;
+    write(interface_socket, &message, sizeof(message));
   }
+  
+  handle_events();
 }
 
 void DG_SleepMs(uint32_t ms)
