@@ -1620,7 +1620,8 @@ void D_DoomMain (void)
 #endif
 
     // Initial netgame startup. Connect to server etc.
-    D_ConnectNetGame();
+    // DEH_printf("I_Init: ConnectNetGame.\n");
+    // D_ConnectNetGame();
 
     // get skill / episode / map from parms
     startskill = sk_medium;
