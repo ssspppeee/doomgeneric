@@ -4,6 +4,8 @@
 
 #include <ctype.h>
 #include <fcntl.h>
+#include <interface.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -41,21 +43,63 @@ static void addKeyToQueue(int pressed, unsigned int keyCode)
 
 }
 
-int interface_socket = -1;
-uint32_t* buffer = NULL;
-uint64_t buffer_size = DOOMGENERIC_RESX * DOOMGENERIC_RESY * 4;
+typedef struct {
+  uint64_t width;
+  uint64_t height;
+  int socket;
+  int buffer_fd;
+  uint32_t* buffer;
+  bool created;
+  bool dirty;
+} window_t;
+
+typedef struct {
+  uint16_t x;
+  uint16_t y;
+  uint16_t width;
+  uint16_t height;
+} position_t;
+
+window_t* window = NULL;
+// uint64_t buffer_size = DOOMGENERIC_RESX * DOOMGENERIC_RESY * 4;
 
 uint64_t ms_at_init;
 
-typedef struct {
-  uint64_t type;
-  uint64_t size_bytes;
-} message_t;
+void send_commit_message(window_t* window) {
+  message_t message;
+  message.type = INTERFACE_MESSAGE_COMMIT_BUFFER;
+  message.size_bytes = 0;
+  write(window->socket, &message, sizeof(message));
+  window->dirty = false;
+}
+
+void send_create_buffer_message(window_t* window) {
+  message_t message;
+  message.type = INTERFACE_MESSAGE_CREATE_BUFFER;
+  message.size_bytes = 0;
+  write(window->socket, &message, sizeof(message));
+  int fds_written = send_file_descriptors(window->socket, &window->buffer_fd, 1);
+}
+
+window_t* create_window() {
+  window_t* window = malloc(sizeof(*window));
+  window->width = 0;
+  window->height = 0;
+  window->socket = socket();
+  window->buffer_fd = 0x100000;
+  window->buffer = NULL;
+  window->created = false;
+  window->dirty = false;
+
+  // printf("client: connecting...\n");
+  connect(window->socket, "/interface/listener");
+  // printf("client: connection established\n");
+  return window;
+}
 
 void DG_Init()
 {
-  interface_socket = socket();
-  connect(interface_socket, "/interface/listener");
+  window = create_window();
   ms_at_init = get_nanos_since_boot() / 1000000;
 }
 
@@ -68,28 +112,51 @@ void enqueue_scancode(uint8_t scancode) {
 void handle_events() {
   message_t message;
   int bytes_read;
-  while (bytes_read = read(interface_socket, &message, sizeof(message_t)) > 0) {
-    if (message.type == 1919) {
+  while (bytes_read = read(window->socket, &message, sizeof(message_t)) > 0) {
+    if (message.type == INTERFACE_MESSAGE_KEYBOARD_EVENTS) {
       uint8_t key_buffer[32];
-      read(interface_socket, key_buffer, message.size_bytes);
+      read(window->socket, key_buffer, message.size_bytes);
       for (int i = 0; i < message.size_bytes; i++) {
 	enqueue_scancode(key_buffer[i]);
       }
-    } else if (message.type == 2929) {
-      char buffer_path[64];
-      uint64_t bytes_read = read(interface_socket, buffer_path, message.size_bytes);
-      int buffer_fd = open(buffer_path, "r");
-      buffer = (uint32_t*)mmap(buffer_size, buffer_fd);
+    } else if (message.type == INTERFACE_MESSAGE_RESIZE) {
+      // printf("client: resize\n");
+      position_t position;
+      uint64_t bytes_read = read(window->socket, &position, message.size_bytes);
+      uint16_t width = position.width;
+      uint16_t height = position.height;
+      uint64_t buffer_size = width * height * sizeof(uint32_t);
+      int old_buffer_fd = window->buffer_fd;
+      uint32_t* old_buffer = window->buffer;
+      window->buffer_fd = create_shared_memory_fd(buffer_size);
+      window->buffer = (uint32_t*)mmap(buffer_size, window->buffer_fd);
+      window->width = width;
+      window->height = height;
+      // printf("client: draw %ux%u\n", width, height);
+      // draw(window);
+      memset(window->buffer, 0xFF00FF00, buffer_size);
+      send_create_buffer_message(window);
+      send_commit_message(window);
+      if (window->created) {
+	uint64_t old_size = window->width * window->height * sizeof(uint32_t);
+	// munmap(old_buffer, old_size);
+	// printf("client: close %u\n", old_buffer_fd);
+	close(old_buffer_fd);
+      }
+      window->created = true;
+      window->dirty = true;
     }
   }
 }
 
 void DG_DrawFrame()
 {
-  if (buffer) {
-    memcpy(buffer, DG_ScreenBuffer, buffer_size);
-    uint64_t message = 100;
-    write(interface_socket, &message, sizeof(message));
+  if (window->buffer) {
+    memcpy(window->buffer, DG_ScreenBuffer, window->height * window->width * sizeof(uint32_t));
+    message_t message;
+    message.type = INTERFACE_MESSAGE_COMMIT_BUFFER;
+    message.size_bytes = 0;
+    write(window->socket, &message, sizeof(message));
   }
   
   handle_events();
